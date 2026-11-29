@@ -5,7 +5,7 @@
 
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue)](https://github.com/hussain-alsaibai/tiny-mcp-audit#install)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-119%20passed-brightgreen.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-127%20passed-brightgreen.svg)](#)
 
 ## Why?
 
@@ -106,7 +106,7 @@ clients — they negotiate a revision nobody offers.
 
 | Check | What it catches |
 |---|---|
-| MCP070 | No `protocolVersion`, a non-date version like `1.0`, or a revision older than current |
+| MCP070 | No revision claim at all (**high**); a non-date version like `1.0`; a `$schema`-only revision older than current (**medium**) |
 | MCP071 | `initialize`, `ping`, `logging/setLevel`, `resources/subscribe` and other removed methods still advertised |
 | MCP072 | `roots`, `sampling`, `logging` capabilities advertised |
 | MCP073 | The deprecated HTTP+SSE transport |
@@ -117,9 +117,32 @@ mcp-audit server.json --checks protocol
 ```
 
 The revision is looked up in `protocolVersion`, `protocol_version`,
-`specVersion`, `discover.protocolVersions`, and
-`_meta.io.modelcontextprotocol/protocolVersion`, so it works against both a
-raw manifest and a captured `server/discover` response.
+`specVersion`, `discover.protocolVersions`,
+`_meta.io.modelcontextprotocol/protocolVersion`, and -- as a weaker, separate
+claim -- the date in a registry manifest's `$schema` URI
+(`.../schemas/2025-12-11/server.schema.json`). That last one is honoured but
+graded **medium**, and the message says "validated against schema revision":
+a stale schema is a stale artifact, not a server whose handshake is broken. If
+both are declared and disagree, both values are named.
+
+### Two document formats, two identity shapes
+
+`mcp-audit` reads both shapes an agent meets:
+
+- **client config** -- `.mcp.json`, `mcp_config.json`, mcpb `manifest.json`:
+  identity in `serverInfo`, capabilities block, negotiated `protocolVersion`
+- **registry `server.json`** -- validated against
+  `static.modelcontextprotocol.io/schemas/.../server.schema.json`: identity at
+  the top level (`name` = `io.github.owner/server`, `version`, `description`;
+  all three required by that schema), and *no* `serverInfo`, capabilities, or
+  negotiated version
+
+Before v0.3.1 the second shape was graded as if it were the first, so three
+live, well-formed registry manifests scored **C / 60** on findings about
+fields their format does not have. They now score **B / 76**, and the one
+finding left is real (`$schema` names a superseded revision). A floating
+`"version": "latest"` in a registry manifest still fails -- being
+format-aware is not being format-blind.
 
 ### The dual-dialect bridge
 

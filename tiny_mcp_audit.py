@@ -39,7 +39,7 @@ from enum import Enum
 from typing import Any, Iterable, Mapping
 
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 
 # ---------- Severity ----------
@@ -407,7 +407,14 @@ class AuditReport:
 
 def _check_identity(report, manifest):
     """MCP001-MCP004: server identity and provenance."""
+    # The registry's server.json (`$schema` .../server.schema.json) puts the
+    # identity at the TOP level -- `name` is `io.github.owner/server` and
+    # `version` sits beside it, both required. Reading only `serverInfo` for
+    # that document reports a missing block, missing name, missing version and
+    # missing capabilities for a manifest whose whole job is declaring them.
     info = manifest.get("serverInfo") or manifest.get("server")
+    if not isinstance(info, Mapping):
+        info = _registry_identity(manifest) or info
     if not isinstance(info, Mapping):
         report.add(
             "MCP001",
@@ -415,7 +422,20 @@ def _check_identity(report, manifest):
             "manifest has no serverInfo block",
             remediation="Declare serverInfo with name and version so clients can pin what they connect to.",
         )
+        # Identity checks end here, but a capabilities block the manifest DID
+        # declare is still auditable -- and an empty one is exactly what the
+        # caller would want to hear about.
+        if "capabilities" in manifest and not manifest.get("capabilities"):
+            _report_missing_capabilities(report, "capabilities")
         return
+
+    # Absent is not empty: only report capabilities when the format actually
+    # has a place for them.
+    declares_capabilities = (
+        "capabilities" in manifest
+        or isinstance(manifest.get("serverInfo"), Mapping)
+        or isinstance(manifest.get("server"), Mapping)
+    )
 
     name = info.get("name")
     if isinstance(name, str):
@@ -457,14 +477,46 @@ def _check_identity(report, manifest):
             remediation="Describe what the server does; agents use this to pick tools.",
         )
 
-    if not manifest.get("capabilities") and not info.get("capabilities"):
-        report.add(
-            "MCP004",
-            Severity.LOW,
-            "manifest declares no capabilities",
-            location="capabilities",
-            remediation="Declare capabilities so clients know what the server exposes.",
-        )
+    if declares_capabilities and not manifest.get("capabilities") and not info.get("capabilities"):
+        _report_missing_capabilities(report, "capabilities")
+
+
+def _report_missing_capabilities(report, location):
+    report.add(
+        "MCP004",
+        Severity.LOW,
+        "manifest declares no capabilities",
+        location=location,
+        remediation="Declare capabilities so clients know what the server exposes.",
+    )
+
+
+REGISTRY_SCHEMA_MARKER = "modelcontextprotocol.io/schemas/"
+
+
+def _is_registry_manifest(manifest):
+    """True for the official MCP registry `server.json` document.
+
+    Identified by its `$schema` URI *and* a top-level `name`, not by the
+    `$schema` key alone: an mcpb manifest may also carry a `$schema`.
+    """
+    schema = manifest.get("$schema")
+    return (
+        isinstance(schema, str)
+        and REGISTRY_SCHEMA_MARKER in schema
+        and isinstance(manifest.get("name"), str)
+    )
+
+
+def _registry_identity(manifest):
+    """Map a registry `server.json` onto the serverInfo shape, or None."""
+    if not _is_registry_manifest(manifest):
+        return None
+    return {
+        "name": manifest.get("name"),
+        "version": manifest.get("version"),
+        "description": manifest.get("description"),
+    }
 
 
 def _check_secrets(report, manifest):
@@ -1123,6 +1175,32 @@ def _find_protocol_version(manifest):
         value = meta.get("io.modelcontextprotocol/protocolVersion")
         if isinstance(value, str) and value.strip():
             return value.strip(), "_meta.io.modelcontextprotocol/protocolVersion"
+    # A registry server.json declares the revision it was built against in
+    # its `$schema` URI (`.../schemas/2025-12-11/server.schema.json`). That is
+    # a weaker claim than a negotiated version, but it is a declared one, and
+    # reporting "declares no protocol version" for it is a false positive:
+    # the MCP070 remediation told the author to declare the very string their
+    # $schema already carried.
+    revision = _schema_revision_version(manifest)[0]
+    if revision:
+        return revision, "$schema"
+    return "", ""
+
+
+def _schema_revision_version(manifest):
+    """The revision named by the document's `$schema` URI, if it names one.
+
+    A registry `server.json` is validated against
+    `.../schemas/<YYYY-MM-DD>/server.schema.json`; that date is the only
+    revision claim such a document makes. This is a *weaker* claim than a
+    negotiated protocolVersion, so callers may treat it as supporting
+    evidence rather than consent to negotiate.
+    """
+    schema = manifest.get("$schema")
+    if isinstance(schema, str):
+        match = re.search(r"/schemas/(\d{4}-\d{2}-\d{2})/", schema)
+        if match:
+            return match.group(1), "$schema"
     return "", ""
 
 
@@ -1154,7 +1232,31 @@ def _check_protocol(report, manifest):
     - MCP072: the server advertises a deprecated capability.
     - MCP073: the server advertises a deprecated transport.
     """
-    version, location = _find_protocol_version(manifest)
+    declared_version, location = _find_protocol_version(manifest)
+    schema_revision, _ = _schema_revision_version(manifest)
+    # The schema URI and a negotiated protocolVersion are two different claims.
+    # When they disagree, the $schema is what the document was *validated*
+    # against, and the author needs to be told that, not told nothing.
+    version = declared_version or schema_revision
+    if (
+        declared_version
+        and schema_revision
+        and _parse_revision(declared_version)
+        and _parse_revision(schema_revision)
+        and _parse_revision(declared_version) != _parse_revision(schema_revision)
+    ):
+        report.add(
+            "MCP070",
+            Severity.LOW,
+            "declared protocol version " + repr(declared_version) + " does not "
+            "match $schema revision " + repr(schema_revision),
+            location=location,
+            remediation=(
+                "Validate against the schema for the revision you declare, or "
+                "declare the revision you validate against."
+            ),
+            evidence={"declared": declared_version, "schema": schema_revision},
+        )
 
     if not version:
         report.add(
@@ -1198,11 +1300,22 @@ def _check_protocol(report, manifest):
                 evidence={"version": version},
             )
     elif _revision_is_older(version, CURRENT_SPEC_REVISION):
+        # An older revision named only by the schema the document was
+        # validated against is a stale artifact, not a server that cannot
+        # negotiate -- the server's handshake does not live in this file.
+        # Severity follows which claim was made.
+        from_schema_only = not declared_version
         report.add(
             "MCP070",
-            Severity.HIGH,
-            "protocol version " + repr(version) + " is older than the current "
-            "revision " + CURRENT_SPEC_REVISION,
+            Severity.MEDIUM if from_schema_only else Severity.HIGH,
+            (
+                "manifest is validated against schema revision "
+                if from_schema_only
+                else "protocol version "
+            )
+            + repr(version)
+            + " which is older than the current revision "
+            + CURRENT_SPEC_REVISION,
             location=location,
             remediation=(
                 "Upgrade to "

@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.3.1 — 2026-11-29
+
+### Fixed — identity checks graded the wrong document format
+
+The audit read one manifest shape: the client config an agent writes, with a
+`serverInfo` block, `capabilities`, and a negotiated `protocolVersion`. The
+official registry's **`server.json`** is a different document. Its identity is
+at the top level (`name` = `io.github.owner/server`, `version`,
+`description` — all *required* by the schema), and it has no `serverInfo`, no
+`capabilities`, and no negotiated version.
+
+Audited against eight live 2026-11 manifests from public repos, every
+well-formed registry document scored **C / 60 with four findings about fields
+that format does not have**:
+
+| manifest | before | after |
+|---|---|---|
+| `XinaTian/MROffice` `apps/mcp/server.json` | C 60 (MCP001, MCP070) | **B 76** (MCP070: stale `$schema`) |
+| `usamahz/cpu-performance-engineering` `misc/mcp/server.json` | C 60 | **B 76** |
+| `alexgaoth/awesome-reverse-engineered` `mcp/server.json` | C 60 | **B 76** |
+
+Three real client configs (`.mcp.json`, `mcp_config.json`, mcpb manifests)
+scored identically before and after — the narrowing did not touch the format
+it was already right about.
+
+The parts that were right stay right:
+
+- a floating `version: "latest"` in a registry manifest is still MCP002 (high)
+- a client config with no `serverInfo` is still MCP001
+- a manifest that declares a `capabilities` block and leaves it empty is still
+  MCP004 — the guard is "this format has the field", not "never look"
+
+### Changed — MCP070 tells a stale schema from a broken handshake
+
+Two different claims live in one finding:
+
+1. **No revision declared anywhere.** Still HIGH. Nothing in the document says
+   which protocol it speaks.
+2. **A revision named only by `$schema`** (`.../schemas/2025-12-11/...`) that
+   is older than the current one. Now **MEDIUM**, and the message says
+   "validated against schema revision" rather than "protocol version". The
+   server's handshake does not live in this file, so a stale `$schema` is a
+   stale artifact, not a server current clients cannot reach.
+
+When both are declared and they disagree, a new LOW finding names both values.
+That case was previously silent, because the declared `protocolVersion` won the
+lookup and the `$schema` was never compared to it.
+
+### Tests
+
+Seven tests added (`test_tiny_mcp_audit.py`), 127 total, including two that
+guard the guard: a floating registry version must still fail, and a client
+config must still need `serverInfo`.
+
 ## 0.3.0 — 2026-11-09
 
 ### Added — `paths` check group (MCP075–MCP077)

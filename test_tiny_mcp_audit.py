@@ -1085,3 +1085,90 @@ def test_paths_check_runs_in_the_default_check_set():
     assert "paths" in CHECK_NAMES
     report = audit_manifest(_path_manifest("/home/dev/.mcp.json."))
     assert report.find("MCP075"), "paths must run when checks=None"
+
+
+# ---------- registry server.json (2025-12-11) shape ----------
+#
+# The official registry's server.json is a DIFFERENT document from the
+# client config an agent writes: identity is at the top level (`name`,
+# `version`, `description`, all required), and there is no serverInfo
+# block, no capabilities and no negotiated protocolVersion. The audit read
+# only the client-config shape, so every well-formed registry manifest was
+# graded C/60 with four findings describing fields that format does not have.
+
+
+def _registry_manifest(**over):
+    doc = {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "io.github.example/office",
+        "title": "Example Office",
+        "description": "Documents, spreadsheets and PDFs, inline in chat.",
+        "version": "0.2.0",
+        "remotes": [{"type": "streamable-http", "url": "https://mcp.example.com/mcp"}],
+        "packages": [
+            {
+                "registryType": "npm",
+                "registryBaseUrl": "https://registry.npmjs.org",
+                "identifier": "example-mcp",
+                "version": "0.2.0",
+                "transport": {"type": "stdio"},
+            }
+        ],
+    }
+    doc.update(over)
+    return doc
+
+
+def test_registry_manifest_is_not_reported_as_missing_identity():
+    report = audit_manifest(_registry_manifest(), checks=["identity"])
+    assert report.find("MCP001") == [], "top-level name IS the identity"
+    assert report.find("MCP002") == [], "top-level version IS the pinned build"
+    assert report.find("MCP003") == [], "top-level description is not empty"
+
+
+def test_registry_manifest_is_not_reported_as_missing_capabilities():
+    """Absent is not empty: this format has no capabilities block."""
+    report = audit_manifest(_registry_manifest(), checks=["identity"])
+    assert report.find("MCP004") == []
+
+
+def test_registry_manifest_still_fails_a_floating_version():
+    """Format-aware must not mean format-blind."""
+    report = audit_manifest(_registry_manifest(version="latest"), checks=["identity"])
+    assert report.find("MCP002"), "a floating version is still a supply-chain risk"
+
+
+def test_client_config_still_needs_server_info():
+    """The narrowing must not touch the format it was already right about."""
+    report = audit_manifest({"mcpServers": {"x": {"command": "npx"}}}, checks=["identity"])
+    assert report.find("MCP001")
+
+
+def test_explicit_capabilities_block_with_no_contents_is_still_flagged():
+    """The format guard narrows MCP004 to manifests that HAVE the field."""
+    report = audit_manifest({"capabilities": {}}, checks=["identity"])
+    assert any(
+        "capabilities" in (f.location or "") or "no capabilities" in f.message
+        for f in report.find("MCP004")
+    )
+
+
+def test_registry_schema_uri_supplies_the_revision():
+    report = audit_manifest(_registry_manifest(), checks=["protocol"])
+    missing = [f for f in report.find("MCP070") if "$schema" not in f.location]
+    assert not missing, "declaring no version is a false positive when $schema names one"
+
+
+def test_schema_revision_and_protocol_version_are_told_apart():
+    report = audit_manifest(
+        _registry_manifest(protocolVersion="2025-06-18"), checks=["protocol"]
+    )
+    mismatch = [f for f in report.find("MCP070") if "does not match $schema" in f.message]
+    assert mismatch, "two declared revisions that disagree must be reported"
+    assert mismatch[0].severity is Severity.LOW
+
+
+def test_manifest_with_no_version_claim_at_all_is_still_high():
+    report = audit_manifest({"mcpServers": {"x": {"command": "npx"}}}, checks=["protocol"])
+    findings = report.find("MCP070")
+    assert findings and findings[0].severity is Severity.HIGH
