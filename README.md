@@ -5,7 +5,15 @@
 
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue)](https://github.com/hussain-alsaibai/tiny-mcp-audit#install)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-127%20passed-brightgreen.svg)](#)
+[![CI](https://github.com/hussain-alsaibai/tiny-mcp-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/hussain-alsaibai/tiny-mcp-audit/actions/workflows/ci.yml)
+
+> **Status — what this does not do.**
+> Static only: it reads a manifest and never connects, so it cannot see what a server
+> does at runtime, which tools actually answer, or whether the endpoint is still alive.
+> Findings are graded against the manifest shapes we have collected (client config,
+> registry `server.json`, VS Code style); an unrecognised shape yields *zero findings plus
+> a note*, not a clean bill. Severity is a heuristic, not a CVE assignment. This is the
+> gate before the connection, not a replacement for runtime trust.
 
 ## Why?
 

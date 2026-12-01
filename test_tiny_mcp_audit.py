@@ -1,6 +1,8 @@
 import json
 import os
+import re
 import tempfile
+from pathlib import Path
 
 import tiny_mcp_audit as mcp
 from tiny_mcp_audit import (
@@ -1172,3 +1174,61 @@ def test_manifest_with_no_version_claim_at_all_is_still_high():
     report = audit_manifest({"mcpServers": {"x": {"command": "npx"}}}, checks=["protocol"])
     findings = report.find("MCP070")
     assert findings and findings[0].severity is Severity.HIGH
+
+# ---------------------------------------------------------------------------
+# The repository describing itself
+# ---------------------------------------------------------------------------
+# testpaths in pyproject.toml names THIS FILE, so a new test_*.py file is
+# collected by nothing. That is the 2026-11-03 lesson one level up: a passing
+# suite is not proof if the file never ran. These four live here so the
+# existing testpath covers them.
+
+ROOT = Path(__file__).resolve().parent
+
+
+class TestDocumentedVersions:
+    """A version or a count written in a README is a claim nobody rebuilds."""
+
+    def _pyproject_version(self):
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+        assert match, "pyproject.toml has no version field"
+        return match.group(1)
+
+    def test_module_matches_pyproject(self):
+        assert mcp.__version__ == self._pyproject_version()
+
+    def test_readme_version_badge_agrees_or_is_absent(self):
+        """Absent is allowed; present-and-wrong is not.
+
+        This replaces an assertion that *required* a version badge. The
+        README's only version-shaped badge was the stale `tests-127 passed`
+        one, so removing the false claim to silence a red suite made the
+        other test fail on the absence -- red either way. A README need not
+        carry a version badge; if it does, it must match the build.
+        """
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        declared = set(re.findall(r"badge/version-([0-9]+\.[0-9]+\.[0-9]+)-", readme))
+        if declared:
+            assert declared == {self._pyproject_version()}, (
+                "README.md version badge disagrees with pyproject.toml"
+            )
+
+    def test_readme_test_count_is_not_a_literal(self):
+        """A hand-written `tests-N passed` badge expires on the next test.
+
+        It said 127 with 127 test methods in this very file; the number is a
+        counter wearing a documentation badge, and nothing rebuilds it. It
+        imports CI's authority without CI's freshness -- link the workflow.
+        """
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        assert re.search(r"badge/tests-[0-9]+", readme) is None, (
+            "README.md hardcodes a test count; link the CI workflow instead"
+        )
+
+    def test_changelog_documents_the_shipped_version(self):
+        changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        version = self._pyproject_version()
+        assert re.search(r"(?m)^## \[?%s\]?" % re.escape(version), changelog), (
+            "CHANGELOG.md has no entry for %s" % version
+        )

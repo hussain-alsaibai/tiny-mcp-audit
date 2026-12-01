@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.2 — 2026-12-01
+
+### Fixed — the test badge counted to 127 in a file holding 127
+
+`README.md` advertised `tests-127 passed`. The suite had **127** test methods,
+so the number looked right -- and it was going to be wrong on the next commit,
+because nothing rebuilds a hand-written count. A badge that is *documentation*
+was being read as a *counter*.
+
+The repair turned up two more defects of the same shape:
+
+- **`testpaths = ["test_tiny_mcp_audit.py"]` collects one file.** Four new
+  version-claim tests written into `test_documented_versions.py` were collected
+  by nothing: `pytest -q` reported `127 passed` and never mentioned them. That
+  is the 2026-11-03 lesson one level up -- a passing suite is not proof if the
+  file never ran. The tests now live in the collected file, and `testpaths`
+  also lists the directory rather than a single filename.
+- **A version test that required a badge nobody wanted.** The old assertion
+  demanded a `badge/version-X.Y.Z` exist; the README's only version-shaped
+  badge was the stale test count, so deleting the false claim made the other
+  test fail on its absence. Red either way. The replacement allows *no* badge,
+  and fails only when a present badge disagrees with `pyproject.toml`.
+
+Changes:
+
+- Test badge replaced with a **CI workflow badge** -- it cannot go stale.
+- `test_readme_test_count_is_not_a_literal` fails on any `badge/tests-<n>`;
+  verified in both directions (planting the old badge fails, the CI badge
+  passes `131 passed`).
+- `test_readme_version_badge_agrees_or_is_absent` fails on a planted
+  `version-0.2.9` badge; verified.
+- A **Status** block opens the README and names what the tool cannot do
+  (static only; unrecognised manifest shapes yield a note, not a clean bill;
+  severity is a heuristic). A README that names what is not done is worth more
+  than a bigger badge.
+
 ## 0.3.1 — 2026-11-29
 
 ### Fixed — identity checks graded the wrong document format
